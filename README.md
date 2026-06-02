@@ -40,7 +40,7 @@ gh pr-staleness 123
 Pass `--time` to see how long the PR has been behind, measured from the first base-branch commit it's missing:
 
 ```bash
-gh pr-staleness --time 123
+gh pr-staleness 123 --time
 # 3d 04:12:09
 ```
 
@@ -54,11 +54,31 @@ For explicit control, use `--format`:
 | `iso-8601` | `P3DT4H12M9S` | Standards-based duration. |
 
 ```bash
-gh pr-staleness --format machine 123
-gh pr-staleness --format iso-8601 123
+gh pr-staleness 123 --format machine
+gh pr-staleness 123 --format iso-8601
 ```
 
 `--time` and `--format` cannot be combined. If the PR is not behind its base branch, time output is zero in the requested format (e.g. `0d 00:00:00`, `PT0S`).
+
+### Piping and scripting
+
+Output is a single line on stdout, so it composes cleanly with other tools.
+
+Sort open PRs by staleness, most stale first:
+
+```bash
+gh pr list --json number -q '.[].number' | while read -r n; do
+  printf '%s\t#%s\n' "$(gh pr-staleness "$n")" "$n"
+done | sort -rn
+```
+
+Gate a script on staleness:
+
+```bash
+if [ "$(gh pr-staleness 123)" -gt 10 ]; then
+  echo "PR #123 is more than 10 commits behind; rebase before merging."
+fi
+```
 
 ## License
 
