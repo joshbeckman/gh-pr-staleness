@@ -67,18 +67,34 @@ case "$FORMAT" in
 esac
 
 if [[ -n "$PR_ARG" ]]; then
-  PR_INFO=$(gh pr view "$PR_ARG" --json headRefName,baseRefName,headRepositoryOwner,headRepository)
+  PR_INFO=$(gh pr view "$PR_ARG" --json headRefName,baseRefName,headRepositoryOwner,headRepository,isCrossRepository,url)
 else
-  PR_INFO=$(gh pr view --json headRefName,baseRefName,headRepositoryOwner,headRepository)
+  PR_INFO=$(gh pr view --json headRefName,baseRefName,headRepositoryOwner,headRepository,isCrossRepository,url)
 fi
 
 HEAD=$(jq -r '.headRefName' <<<"$PR_INFO")
 BASE=$(jq -r '.baseRefName' <<<"$PR_INFO")
-OWNER=$(jq -r '.headRepositoryOwner.login' <<<"$PR_INFO")
-REPO=$(jq -r '.headRepository.name' <<<"$PR_INFO")
+HEAD_OWNER=$(jq -r '.headRepositoryOwner.login' <<<"$PR_INFO")
+HEAD_REPO=$(jq -r '.headRepository.name' <<<"$PR_INFO")
+BASE_OWNER=$(jq -r '.url | split("/")[3]' <<<"$PR_INFO")
+BASE_REPO=$(jq -r '.url | split("/")[4]' <<<"$PR_INFO")
+
+# For fork PRs, the base ref lives on the upstream (base) repo, not the fork.
+# Route compare calls through the base repo and use owner:ref syntax for cross-repo refs.
+if [[ "$(jq -r '.isCrossRepository' <<<"$PR_INFO")" == "true" ]]; then
+  COMPARE_OWNER="$BASE_OWNER"
+  COMPARE_REPO="$BASE_REPO"
+  COMPARE_BASE="$BASE_OWNER:$BASE"
+  COMPARE_HEAD="$HEAD_OWNER:$HEAD"
+else
+  COMPARE_OWNER="$HEAD_OWNER"
+  COMPARE_REPO="$HEAD_REPO"
+  COMPARE_BASE="$BASE"
+  COMPARE_HEAD="$HEAD"
+fi
 
 if [[ "$FORMAT" == "count" ]]; then
-  gh api "repos/$OWNER/$REPO/compare/$BASE...$HEAD" --jq '.behind_by'
+  gh api "repos/$COMPARE_OWNER/$COMPARE_REPO/compare/$COMPARE_BASE...$COMPARE_HEAD" --jq '.behind_by'
   exit 0
 fi
 
@@ -86,7 +102,7 @@ fi
 # a count. Reversing the compare endpoint (head...base instead of base...head)
 # returns those commits chronologically (oldest first), so .commits[0] is the
 # first commit that pushed base past this PR.
-OLDEST=$(gh api "repos/$OWNER/$REPO/compare/$HEAD...$BASE" --jq '.commits[0].commit.committer.date // ""')
+OLDEST=$(gh api "repos/$COMPARE_OWNER/$COMPARE_REPO/compare/$COMPARE_HEAD...$COMPARE_BASE" --jq '.commits[0].commit.committer.date // ""')
 
 if [[ -z "$OLDEST" ]]; then
   SECONDS_DIFF=0
