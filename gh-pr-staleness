@@ -92,9 +92,14 @@ if [[ -z "$OLDEST" ]]; then
   SECONDS_DIFF=0
 else
   # macOS (BSD date) needs -j -f; GNU date uses -d. Try BSD first since this
-  # extension is most often invoked on developer laptops.
+  # extension is most often invoked on developer laptops. If both fail (e.g.
+  # GitHub starts returning a timestamp shape neither understands), surface a
+  # clear error rather than letting set -e abort mid-output.
   if ! OLDEST_TS=$(date -j -f "%Y-%m-%dT%H:%M:%SZ" "$OLDEST" "+%s" 2>/dev/null); then
-    OLDEST_TS=$(date -d "$OLDEST" "+%s")
+    if ! OLDEST_TS=$(date -d "$OLDEST" "+%s" 2>/dev/null); then
+      echo "error: cannot parse timestamp from GitHub API: $OLDEST" >&2
+      exit 1
+    fi
   fi
   NOW_TS=$(date "+%s")
   SECONDS_DIFF=$(( NOW_TS - OLDEST_TS ))
