@@ -1,7 +1,133 @@
 #!/usr/bin/env bash
+set -euo pipefail
 
-# Get PR details and construct comparison URL
-COMPARISON_URL=$(gh pr view $1 --json headRefName,baseRefName,headRepositoryOwner,headRepository -q '"repos/\(.headRepositoryOwner.login)/\(.headRepository.name)/compare/\(.baseRefName)...\(.headRefName)"')
+FORMAT=count
+FORMAT_SET=0
+PR_ARG=""
 
-# Compare the branches
-gh api "$COMPARISON_URL" --jq '.behind_by'
+usage() {
+  cat >&2 <<EOF
+Usage: gh pr-staleness [--time | --format <count|human|machine|iso-8601>] [<pr>]
+EOF
+  exit 2
+}
+
+# Reject --time and --format together as ambiguous, per the issue spec, even if
+# they happen to agree. Keeps the interface unambiguous instead of silently
+# resolving precedence.
+reject_double() {
+  if (( FORMAT_SET )); then
+    echo "error: --time and --format are mutually exclusive" >&2
+    exit 2
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --time)
+      reject_double
+      FORMAT=human
+      FORMAT_SET=1
+      shift
+      ;;
+    --format)
+      reject_double
+      [[ $# -ge 2 ]] || usage
+      FORMAT="$2"
+      FORMAT_SET=1
+      shift 2
+      ;;
+    --format=*)
+      reject_double
+      FORMAT="${1#--format=}"
+      FORMAT_SET=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      ;;
+    --)
+      shift
+      PR_ARG="${1:-}"
+      break
+      ;;
+    *)
+      PR_ARG="$1"
+      shift
+      ;;
+  esac
+done
+
+case "$FORMAT" in
+  count|human|machine|iso-8601) ;;
+  *)
+    echo "error: unknown format: $FORMAT" >&2
+    exit 2
+    ;;
+esac
+
+if [[ -n "$PR_ARG" ]]; then
+  PR_INFO=$(gh pr view "$PR_ARG" --json headRefName,baseRefName,headRepositoryOwner,headRepository)
+else
+  PR_INFO=$(gh pr view --json headRefName,baseRefName,headRepositoryOwner,headRepository)
+fi
+
+HEAD=$(jq -r '.headRefName' <<<"$PR_INFO")
+BASE=$(jq -r '.baseRefName' <<<"$PR_INFO")
+OWNER=$(jq -r '.headRepositoryOwner.login' <<<"$PR_INFO")
+REPO=$(jq -r '.headRepository.name' <<<"$PR_INFO")
+
+if [[ "$FORMAT" == "count" ]]; then
+  gh api "repos/$OWNER/$REPO/compare/$BASE...$HEAD" --jq '.behind_by'
+  exit 0
+fi
+
+# For time output we need the base-branch commits missing from the PR, not just
+# a count. Reversing the compare endpoint (head...base instead of base...head)
+# returns those commits chronologically (oldest first), so .commits[0] is the
+# first commit that pushed base past this PR.
+OLDEST=$(gh api "repos/$OWNER/$REPO/compare/$HEAD...$BASE" --jq '.commits[0].commit.committer.date // ""')
+
+if [[ -z "$OLDEST" ]]; then
+  SECONDS_DIFF=0
+else
+  # macOS (BSD date) needs -j -f; GNU date uses -d. Try BSD first since this
+  # extension is most often invoked on developer laptops.
+  if ! OLDEST_TS=$(date -j -f "%Y-%m-%dT%H:%M:%SZ" "$OLDEST" "+%s" 2>/dev/null); then
+    OLDEST_TS=$(date -d "$OLDEST" "+%s")
+  fi
+  NOW_TS=$(date "+%s")
+  SECONDS_DIFF=$(( NOW_TS - OLDEST_TS ))
+  (( SECONDS_DIFF < 0 )) && SECONDS_DIFF=0
+fi
+
+DAYS=$(( SECONDS_DIFF / 86400 ))
+REM=$(( SECONDS_DIFF % 86400 ))
+HOURS=$(( REM / 3600 ))
+MINS=$(( (REM % 3600) / 60 ))
+SECS=$(( REM % 60 ))
+TOTAL_HOURS=$(( SECONDS_DIFF / 3600 ))
+
+case "$FORMAT" in
+  human)
+    printf '%dd %02d:%02d:%02d\n' "$DAYS" "$HOURS" "$MINS" "$SECS"
+    ;;
+  machine)
+    printf '%d:%02d:%02d\n' "$TOTAL_HOURS" "$MINS" "$SECS"
+    ;;
+  iso-8601)
+    if (( SECONDS_DIFF == 0 )); then
+      echo "PT0S"
+    else
+      OUT="P"
+      (( DAYS > 0 )) && OUT+="${DAYS}D"
+      if (( HOURS > 0 || MINS > 0 || SECS > 0 )); then
+        OUT+="T"
+        (( HOURS > 0 )) && OUT+="${HOURS}H"
+        (( MINS > 0 )) && OUT+="${MINS}M"
+        (( SECS > 0 )) && OUT+="${SECS}S"
+      fi
+      echo "$OUT"
+    fi
+    ;;
+esac
