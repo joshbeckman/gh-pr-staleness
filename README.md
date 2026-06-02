@@ -28,17 +28,57 @@ gh pr-staleness <github_pr_url_or_number>
 gh pr-staleness
 ```
 
-### Examples
+By default, the output is the number of commits the PR is behind its base branch:
 
-**View an issue:**
 ```bash
-gh pr-staleness https://github.com/owner/repo/issues/123
+gh pr-staleness 123
+# 17
 ```
 
-## Features
+### Time-based output
 
-### Output Format
-The script returns a clean integer output.
+Pass `--time` to see how long the PR has been behind, measured from the first base-branch commit it's missing:
+
+```bash
+gh pr-staleness 123 --time
+# 3d 04:12:09
+```
+
+For explicit control, use `--format`:
+
+| Format | Example | Notes |
+| --- | --- | --- |
+| `count` | `17` | Default. |
+| `human` | `3d 04:12:09` | Same as `--time`. |
+| `machine` | `76:12:09` | Total hours, minutes, seconds. |
+| `iso-8601` | `P3DT4H12M9S` | Standards-based duration. |
+
+```bash
+gh pr-staleness 123 --format machine
+gh pr-staleness 123 --format iso-8601
+```
+
+`--time` and `--format` cannot be combined. If the PR is not behind its base branch, time output is zero in the requested format (e.g. `0d 00:00:00`, `PT0S`).
+
+### Piping and scripting
+
+Output is a single line on stdout, so it composes cleanly with other tools.
+
+Sort open PRs by staleness, most stale first:
+
+```bash
+gh pr list --json number -q '.[].number' | while read -r n; do
+  printf '%s\t#%s\n' "$(gh pr-staleness "$n")" "$n"
+done | sort -rn
+```
+
+Gate a script on staleness:
+
+```bash
+if [ "$(gh pr-staleness 123)" -gt 10 ]; then
+  echo "PR #123 is more than 10 commits behind; rebase before merging."
+fi
+```
 
 ## License
 
